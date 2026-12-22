@@ -1,0 +1,19 @@
+[package]
+name = "zalo-panel"
+version = "2.0.0"
+edition = "2021"
+description = "Lightweight native Rust GTK4/Libadwaita multi-account launcher for Zalo on Linux"
+
+[dependencies]
+adw = { version = "0.7", package = "libadwaita", features = ["v1_5"] }
+gtk = { version = "0.9", package = "gtk4", features = ["v4_12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+libc = "0.2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
