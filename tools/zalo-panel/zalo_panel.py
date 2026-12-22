@@ -187,44 +187,92 @@ def find_profile_pids(profile):
     other_prefix = str(HOME / ".config" / "zalo-")
     nul_b = bytes([0])
     nul_s = chr(0)
-    pids = []
+    mount_re = re.compile(r"(/tmp/.mount_Zalo[^/s]+)")
+
+    # Scan all Zalo-related processes once
+    procs = {}
     for proc in glob.glob("/proc/[0-9]*"):
         try:
+            pid = int(os.path.basename(proc))
             raw = Path(proc, "cmdline").read_bytes()
             if b"zalo" not in raw.lower():
                 continue
-            cmd = raw.replace(nul_b, b" ").decode("utf-8", "ignore")
-            if "zalo_panel" in cmd or "python3" in cmd:
+            cmd = raw.replace(nul_b, b" ").decode("utf-8", "ignore").strip()
+            if not cmd or "zalo_panel" in cmd or "python3" in cmd:
                 continue
+            ppid = 0
+            try:
+                for line in Path(proc, "status").read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if line.startswith("PPid:"):
+                        ppid = int(line.split(":", 1)[1].strip())
+                        break
+            except OSError:
+                pass
+            xdg_val = ""
             try:
                 env_raw = Path(proc, "environ").read_bytes().decode("utf-8", "ignore")
+                for entry in env_raw.split(nul_s):
+                    if entry.startswith("XDG_CONFIG_HOME="):
+                        xdg_val = entry.split("=", 1)[1].rstrip("/")
+                        break
             except OSError:
-                env_raw = ""
-            xdg_val = ""
-            for entry in env_raw.split(nul_s):
-                if entry.startswith("XDG_CONFIG_HOME="):
-                    xdg_val = entry.split("=", 1)[1].rstrip("/")
-                    break
-            if use_default:
-                if xdg_val.startswith(other_prefix):
-                    continue
-                if "--class=" in cmd and f"--class={wm_class}" not in cmd:
-                    continue
-                if "/.config/zalo-" in cmd:
-                    continue
-                if f"--class={wm_class}" in cmd or "/zalo" in cmd.lower() or "zalo-" in cmd.lower():
-                    pids.append(int(os.path.basename(proc)))
-            else:
-                if (
-                    xdg_val == expected_xdg
-                    or f"--class={wm_class}" in cmd
-                    or f"/{wm_class}" in cmd
-                    or f"={expected_xdg}" in cmd
-                ):
-                    pids.append(int(os.path.basename(proc)))
-        except OSError:
+                pass
+            m = mount_re.search(cmd)
+            mount_dir = m.group(1) if m else ""
+            procs[pid] = {
+                "cmd": cmd,
+                "ppid": ppid,
+                "xdg": xdg_val,
+                "mount": mount_dir,
+            }
+        except (OSError, ValueError):
             continue
-    return sorted(set(pids))
+
+    # 1. Identify anchor (root/main) PIDs belonging strictly to this profile
+    anchor_pids = set()
+    for pid, info in procs.items():
+        cmd = info["cmd"]
+        xdg = info["xdg"]
+        if use_default:
+            if xdg.startswith(other_prefix) or "/.config/zalo-" in cmd:
+                continue
+            if "--class=" in cmd and f"--class={wm_class}" not in cmd:
+                continue
+            if f"--class={wm_class}" in cmd:
+                anchor_pids.add(pid)
+            elif "--type=" not in cmd and not cmd.startswith("dwarfs "):
+                # Fallback for default Zalo launched outside Zalo Panel (no --class=)
+                if "/zalo" in cmd.lower() or "zalo-" in cmd.lower():
+                    anchor_pids.add(pid)
+        else:
+            if (
+                xdg == expected_xdg
+                or f"--class={wm_class}" in cmd
+                or f"/{wm_class}" in cmd
+                or f"={expected_xdg}" in cmd
+            ):
+                anchor_pids.add(pid)
+
+    if not anchor_pids:
+        return []
+
+    # 2. Expand to descendants and processes sharing the exact same AppImage mount dir
+    owned_pids = set(anchor_pids)
+    owned_mounts = {procs[p]["mount"] for p in anchor_pids if procs[p]["mount"]}
+
+    changed = True
+    while changed:
+        changed = False
+        for pid, info in procs.items():
+            if pid in owned_pids:
+                continue
+            if info["ppid"] in owned_pids or (info["mount"] and info["mount"] in owned_mounts):
+                owned_pids.add(pid)
+                if info["mount"]:
+                    owned_mounts.add(info["mount"])
+                changed = True
+
+    return sorted(owned_pids)
 
 
 def is_profile_running(profile):
