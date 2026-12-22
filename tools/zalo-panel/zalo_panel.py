@@ -187,7 +187,7 @@ def find_profile_pids(profile):
     other_prefix = str(HOME / ".config" / "zalo-")
     nul_b = bytes([0])
     nul_s = chr(0)
-    mount_re = re.compile(r"(/tmp/.mount_Zalo[^/s]+)")
+    mount_re = re.compile(r"(/tmp/[.]mount_Zalo[^/ 	]+)")
 
     # Scan all Zalo-related processes once
     procs = {}
@@ -245,6 +245,8 @@ def find_profile_pids(profile):
                 if "/zalo" in cmd.lower() or "zalo-" in cmd.lower():
                     anchor_pids.add(pid)
         else:
+            if cmd.startswith("dwarfs "):
+                continue
             if (
                 xdg == expected_xdg
                 or f"--class={wm_class}" in cmd
