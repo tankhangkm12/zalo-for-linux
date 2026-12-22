@@ -183,23 +183,48 @@ def find_profile_pids(profile):
     pid_str = profile["id"]
     wm_class = f"zalo-{pid_str}"
     use_default = profile.get("use_default_data", False)
-    marker = f"/.config/zalo-{pid_str}"
+    expected_xdg = str(HOME / ".config" / f"zalo-{pid_str}")
+    other_prefix = str(HOME / ".config" / "zalo-")
+    nul_b = bytes([0])
+    nul_s = chr(0)
     pids = []
     for proc in glob.glob("/proc/[0-9]*"):
         try:
             raw = Path(proc, "cmdline").read_bytes()
             if b"zalo" not in raw.lower():
                 continue
-            cmd = raw.replace(b"\x00", b" ").decode("utf-8", "ignore")
-            if "zalo_panel" in cmd:
+            cmd = raw.replace(nul_b, b" ").decode("utf-8", "ignore")
+            if "zalo_panel" in cmd or "python3" in cmd:
                 continue
-            if f"--class={wm_class}" in cmd or (not use_default and marker in cmd):
-                pids.append(int(Path(proc).name))
-            elif use_default and "--class=" not in cmd and "/.config/zalo-" not in cmd and "/zalo" in cmd:
-                pids.append(int(Path(proc).name))
+            try:
+                env_raw = Path(proc, "environ").read_bytes().decode("utf-8", "ignore")
+            except OSError:
+                env_raw = ""
+            xdg_val = ""
+            for entry in env_raw.split(nul_s):
+                if entry.startswith("XDG_CONFIG_HOME="):
+                    xdg_val = entry.split("=", 1)[1].rstrip("/")
+                    break
+            if use_default:
+                if xdg_val.startswith(other_prefix):
+                    continue
+                if "--class=" in cmd and f"--class={wm_class}" not in cmd:
+                    continue
+                if "/.config/zalo-" in cmd:
+                    continue
+                if f"--class={wm_class}" in cmd or "/zalo" in cmd.lower() or "zalo-" in cmd.lower():
+                    pids.append(int(os.path.basename(proc)))
+            else:
+                if (
+                    xdg_val == expected_xdg
+                    or f"--class={wm_class}" in cmd
+                    or f"/{wm_class}" in cmd
+                    or f"={expected_xdg}" in cmd
+                ):
+                    pids.append(int(os.path.basename(proc)))
         except OSError:
             continue
-    return pids
+    return sorted(set(pids))
 
 
 def is_profile_running(profile):
@@ -207,9 +232,19 @@ def is_profile_running(profile):
 
 
 def kill_profile(profile):
-    for p in find_profile_pids(profile):
+    pids = find_profile_pids(profile)
+    for p in pids:
         try:
             os.kill(p, signal.SIGTERM)
+        except OSError:
+            pass
+    if not pids:
+        return
+    import time
+    time.sleep(0.8)
+    for p in find_profile_pids(profile):
+        try:
+            os.kill(p, signal.SIGKILL)
         except OSError:
             pass
 
