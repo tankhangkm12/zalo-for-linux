@@ -89,8 +89,11 @@ pub fn build_ui(app: &adw::Application) {
     for p in &initial_profiles {
         let icon_p = profile_icon_path(&p.id);
         let bloated = fs::metadata(&icon_p)
-            .map(|m| m.len() > 150_000)
-            .unwrap_or(true);
+            .map(|m| m.len() > 200_000)
+            .unwrap_or(true)
+            || fs::read_to_string(&icon_p)
+                .map(|s| s.contains("data:image/jpeg"))
+                .unwrap_or(true);
         if bloated {
             let _ = build_profile_icon(p);
         }

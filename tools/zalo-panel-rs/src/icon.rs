@@ -33,26 +33,9 @@ pub fn encode_compact_avatar(path: &Path) -> Option<(String, &'static str)> {
     let cropped = pb.new_subpixbuf(x, y, side, side);
     let scaled = cropped.scale_simple(AVATAR_SIZE, AVATAR_SIZE, InterpType::Bilinear)?;
 
-    // Use JPEG quality 88 for opaque photos (~12-25 KB), PNG compression 9 if alpha channel exists
-    let (bytes, mime) = if scaled.has_alpha() {
-        if let Ok(png) = scaled.save_to_bufferv("png", &[("compression", "9")]) {
-            if png.len() <= 65_000 {
-                (png, "image/png")
-            } else if let Ok(jpg) = scaled.save_to_bufferv("jpeg", &[("quality", "88")]) {
-                (jpg, "image/jpeg")
-            } else {
-                (png, "image/png")
-            }
-        } else {
-            return None;
-        }
-    } else if let Ok(jpg) = scaled.save_to_bufferv("jpeg", &[("quality", "88")]) {
-        (jpg, "image/jpeg")
-    } else if let Ok(png) = scaled.save_to_bufferv("png", &[("compression", "9")]) {
-        (png, "image/png")
-    } else {
-        return None;
-    };
+    // Always encode as 256x256 PNG (compression=9) to preserve full RGBA color cleanly (~40-90 KB)
+    let bytes = scaled.save_to_bufferv("png", &[("compression", "9")]).ok()?;
+    let mime = "image/png";
 
     let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
     Some((b64, mime))
@@ -158,12 +141,11 @@ Categories=Network;InstantMessaging;
 pub fn gpu_flags(gpu_accel: bool) -> &'static [&'static str] {
     if gpu_accel {
         &[
+            "--disable-features=Vulkan",
             "--enable-gpu-rasterization",
-            "--enable-zero-copy",
-            "--enable-features=VaapiVideoDecodeLinuxGL",
         ]
     } else {
-        &[]
+        &["--disable-features=Vulkan"]
     }
 }
 

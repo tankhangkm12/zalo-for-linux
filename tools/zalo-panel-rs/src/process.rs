@@ -152,10 +152,11 @@ pub fn match_profile_pids(
             {
                 anchors.insert(pid);
             }
-        } else if info.xdg == expected_xdg
-            || info.cmd.contains(&class_flag)
-            || info.cmd.contains(&format!("/{wm_class}"))
-            || info.cmd.contains(&format!("={expected_xdg}"))
+        } else if !info.cmd.contains("--type=")
+            && (info.xdg == expected_xdg
+                || info.cmd.contains(&class_flag)
+                || info.cmd.contains(&format!("/{wm_class}"))
+                || info.cmd.contains(&format!("={expected_xdg}")))
         {
             anchors.insert(pid);
         }
@@ -240,6 +241,19 @@ pub fn launch_profile(profile: &Profile) {
 
     for flag in gpu_flags(profile.gpu_accel) {
         cmd.arg(flag);
+    }
+
+    if let Some(parent) = Path::new(&bin).parent() {
+        let usr_lib = parent.join("usr/lib");
+        if usr_lib.is_dir() {
+            let existing = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
+            let val = if existing.is_empty() {
+                usr_lib.to_string_lossy().to_string()
+            } else {
+                format!("{}:{}", usr_lib.display(), existing)
+            };
+            cmd.env("LD_LIBRARY_PATH", val);
+        }
     }
 
     if !profile.use_default_data {
