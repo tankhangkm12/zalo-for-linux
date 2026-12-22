@@ -114,7 +114,7 @@ pub fn resolve_launch_binary(appimage: &str) -> String {
     };
 
     if let Some(key) = unpacked_key {
-        let apprun = unpacked_dir().join(key).join("AppRun");
+        let apprun = unpacked_dir().join(key).join("zalo");
         if apprun.is_file() {
             return apprun.to_string_lossy().to_string();
         }
