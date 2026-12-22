@@ -6,6 +6,7 @@ import mimetypes
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -53,6 +54,17 @@ def default_appimage():
 def slugify(text):
     s = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
     return s or "profile"
+
+
+def ensure_desktop_ui_links(cfg_dir):
+    for name in ("dconf", "gtk-3.0", "gtk-4.0", "cosmic"):
+        src = HOME / ".config" / name
+        dst = Path(cfg_dir) / name
+        if src.exists() and not dst.exists() and not dst.is_symlink():
+            try:
+                dst.symlink_to(src)
+            except OSError:
+                pass
 
 
 def make_avatar_logo_svg(avatar_path, color_hex, out_path):
@@ -142,6 +154,7 @@ def sync_profile_desktop(profile):
         cac = HOME / ".cache" / f"zalo-{pid}"
         for d in (cfg, dat, cac):
             d.mkdir(parents=True, exist_ok=True)
+        ensure_desktop_ui_links(cfg)
         exec_line = (
             f'env XDG_CONFIG_HOME="{cfg}" XDG_DATA_HOME="{dat}" XDG_CACHE_HOME="{cac}" '
             f'"{app_path}" {flags} %U'
@@ -166,24 +179,39 @@ def sync_profile_desktop(profile):
     return icon_str, str(desk_path)
 
 
-def is_profile_running(profile):
-    wm_class = f"zalo-{profile['id']}"
+def find_profile_pids(profile):
+    pid_str = profile["id"]
+    wm_class = f"zalo-{pid_str}"
     use_default = profile.get("use_default_data", False)
+    marker = f"/.config/zalo-{pid_str}"
+    pids = []
     for proc in glob.glob("/proc/[0-9]*"):
         try:
             raw = Path(proc, "cmdline").read_bytes()
             if b"zalo" not in raw.lower():
                 continue
             cmd = raw.replace(b"\x00", b" ").decode("utf-8", "ignore")
-            if "--type=" in cmd:
+            if "zalo_panel" in cmd:
                 continue
-            if f"--class={wm_class}" in cmd:
-                return True
-            if use_default and "--class=" not in cmd and "/zalo" in cmd:
-                return True
+            if f"--class={wm_class}" in cmd or (not use_default and marker in cmd):
+                pids.append(int(Path(proc).name))
+            elif use_default and "--class=" not in cmd and "/.config/zalo-" not in cmd and "/zalo" in cmd:
+                pids.append(int(Path(proc).name))
         except OSError:
             continue
-    return False
+    return pids
+
+
+def is_profile_running(profile):
+    return bool(find_profile_pids(profile))
+
+
+def kill_profile(profile):
+    for p in find_profile_pids(profile):
+        try:
+            os.kill(p, signal.SIGTERM)
+        except OSError:
+            pass
 
 
 def launch_profile(profile):
@@ -198,6 +226,7 @@ def launch_profile(profile):
         cac = HOME / ".cache" / f"zalo-{pid}"
         for d in (cfg, dat, cac):
             d.mkdir(parents=True, exist_ok=True)
+        ensure_desktop_ui_links(cfg)
         env["XDG_CONFIG_HOME"] = str(cfg)
         env["XDG_DATA_HOME"] = str(dat)
         env["XDG_CACHE_HOME"] = str(cac)
@@ -256,7 +285,7 @@ def save_profiles(profiles):
 class ZaloPanelWindow(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Zalo Panel")
-        self.set_default_size(680, 500)
+        self.set_default_size(680, 520)
         self.profiles = load_profiles()
 
         css = Gtk.CssProvider()
@@ -369,33 +398,28 @@ class ZaloPanelWindow(Adw.ApplicationWindow):
 
             card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             card.add_css_class("zalo-card")
-            card.set_size_request(156, 196)
+            card.set_size_request(160, 200)
 
-            # Clickable big icon
             icon_btn = Gtk.Button()
             icon_btn.add_css_class("icon-launch-btn")
             icon_btn.set_halign(Gtk.Align.CENTER)
             icon_btn.set_tooltip_text(f"Bấm để mở {prof.get('name', 'Zalo')}")
-            pic = Gtk.Picture.new_for_filename(str(icon_path))
-            pic.set_size_request(92, 92)
-            pic.set_can_shrink(True)
-            icon_btn.set_child(pic)
+            img = Gtk.Image.new_from_file(str(icon_path))
+            img.set_pixel_size(84)
+            icon_btn.set_child(img)
             icon_btn.connect("clicked", self.on_launch_clicked, prof)
             card.append(icon_btn)
 
-            # Account name
             name_lbl = Gtk.Label(label=prof.get("name", f"Zalo {prof['id']}"))
             name_lbl.add_css_class("card-title")
-            name_lbl.set_ellipsize(3)  # PANGO_ELLIPSIZE_END
+            name_lbl.set_ellipsize(3)
             name_lbl.set_max_width_chars(16)
             card.append(name_lbl)
 
-            # Status pill
             st_lbl = Gtk.Label(label="● Đang chạy" if running else "○ Chưa mở")
             st_lbl.add_css_class("status-on" if running else "status-off")
             card.append(st_lbl)
 
-            # Action bar: Open, Edit, Delete (allowed for ALL profiles)
             act = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
             act.set_margin_top(4)
 
@@ -404,6 +428,12 @@ class ZaloPanelWindow(Adw.ApplicationWindow):
                 open_btn.add_css_class("suggested-action")
             open_btn.connect("clicked", self.on_launch_clicked, prof)
             act.append(open_btn)
+
+            if running:
+                stop_btn = Gtk.Button(icon_name="process-stop-symbolic")
+                stop_btn.set_tooltip_text("Tắt hẳn tiến trình Zalo này")
+                stop_btn.connect("clicked", self.on_kill_clicked, prof)
+                act.append(stop_btn)
 
             edit_btn = Gtk.Button(icon_name="document-edit-symbolic")
             edit_btn.set_tooltip_text("Đổi tên, ảnh đại diện, màu")
@@ -424,6 +454,11 @@ class ZaloPanelWindow(Adw.ApplicationWindow):
         launch_profile(prof)
         self.notify(f"Đang mở {prof['name']}...")
         GLib.timeout_add_seconds(2, lambda: (self.rebuild_grid(), False)[1])
+
+    def on_kill_clicked(self, _btn, prof):
+        kill_profile(prof)
+        self.notify(f"Đã tắt {prof['name']}")
+        GLib.timeout_add_seconds(1, lambda: (self.rebuild_grid(), False)[1])
 
     def on_add_clicked(self, _btn):
         next_num = str(len(self.profiles) + 1)
@@ -447,12 +482,12 @@ class ZaloPanelWindow(Adw.ApplicationWindow):
         self.open_profile_dialog(existing=prof, defaults=dict(prof))
 
     def open_profile_dialog(self, existing, defaults):
-        win = Adw.Window(transient_for=self, modal=True)
-        win.set_title("Chỉnh sửa hồ sơ Zalo" if existing else "Tạo tài khoản Zalo mới")
-        win.set_default_size(460, 540)
+        dlg = Adw.Dialog(title="Chỉnh sửa hồ sơ Zalo" if existing else "Tạo tài khoản Zalo mới")
+        dlg.set_content_width(460)
+        dlg.set_content_height(500)
 
         tv = Adw.ToolbarView()
-        win.set_content(tv)
+        dlg.set_child(tv)
         tv.add_top_bar(Adw.HeaderBar())
 
         scroll = Gtk.ScrolledWindow()
@@ -460,8 +495,8 @@ class ZaloPanelWindow(Adw.ApplicationWindow):
         tv.set_content(scroll)
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        box.set_margin_top(16)
-        box.set_margin_bottom(16)
+        box.set_margin_top(14)
+        box.set_margin_bottom(14)
         box.set_margin_start(16)
         box.set_margin_end(16)
         scroll.set_child(box)
@@ -479,7 +514,6 @@ class ZaloPanelWindow(Adw.ApplicationWindow):
         badge_row.set_text(defaults.get("badge", ""))
         grp.add(badge_row)
 
-        # Avatar picker row
         avatar_row = Adw.ActionRow(
             title="Ảnh đại diện làm logo",
             subtitle=Path(selected_avatar["path"]).name if selected_avatar["path"] else "Chưa chọn (đang dùng logo Zalo + số)",
@@ -512,7 +546,7 @@ class ZaloPanelWindow(Adw.ApplicationWindow):
                 except Exception:
                     pass
 
-            fd.open(win, None, on_done)
+            fd.open(self, None, on_done)
 
         def on_clear_avatar(_b):
             selected_avatar["path"] = ""
@@ -546,7 +580,7 @@ class ZaloPanelWindow(Adw.ApplicationWindow):
         actions = Gtk.Box(spacing=8, halign=Gtk.Align.END)
         actions.set_margin_top(8)
         cancel_btn = Gtk.Button(label="Hủy")
-        cancel_btn.connect("clicked", lambda *_: win.close())
+        cancel_btn.connect("clicked", lambda *_: dlg.close())
         save_btn = Gtk.Button(label="Lưu" if existing else "Tạo & đồng bộ")
         save_btn.add_css_class("suggested-action")
         actions.append(cancel_btn)
@@ -578,7 +612,6 @@ class ZaloPanelWindow(Adw.ApplicationWindow):
                 }
                 self.profiles.append(target)
 
-            # Copy avatar into persistent avatars dir if selected
             av_src = selected_avatar["path"]
             av_saved = ""
             if av_src and Path(av_src).is_file():
@@ -600,16 +633,15 @@ class ZaloPanelWindow(Adw.ApplicationWindow):
             sync_profile_desktop(target)
             self.rebuild_grid()
             self.notify(f"Đã lưu {target['name']}")
-            win.close()
+            dlg.close()
 
         save_btn.connect("clicked", on_save)
-        win.present()
+        dlg.present(self)
 
     def on_delete_clicked(self, _btn, prof):
         pid = prof["id"]
         data_desc = "~/.config/ZaloData (hồ sơ mặc định)" if prof.get("use_default_data") else f"~/.config/zalo-{pid}"
-        dlg = Adw.MessageDialog(
-            transient_for=self,
+        dlg = Adw.AlertDialog(
             heading=f"Xóa hồ sơ {prof['name']}?",
             body=f"Bạn có muốn chỉ gỡ khỏi Panel & Menu hay xóa luôn toàn bộ dữ liệu tại {data_desc}?",
         )
@@ -622,6 +654,7 @@ class ZaloPanelWindow(Adw.ApplicationWindow):
         def on_resp(_d, resp):
             if resp == "cancel":
                 return
+            kill_profile(prof)
             desk_path = DESKTOP_DIR / f"zalo-{pid}.desktop"
             icon_path = ICON_DIR / f"zalo-{pid}.svg"
             if desk_path.exists():
@@ -648,7 +681,7 @@ class ZaloPanelWindow(Adw.ApplicationWindow):
             self.notify(f"Đã xóa {prof['name']}")
 
         dlg.connect("response", on_resp)
-        dlg.present()
+        dlg.present(self)
 
 
 class ZaloPanelApp(Adw.Application):
